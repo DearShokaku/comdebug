@@ -1,7 +1,7 @@
 import serial
 import serial.tools.list_ports
 from PyQt5.QtCore import QThread, pyqtSignal, QTimer
-import time
+from collections import deque
 
 class SerialPortThread(QThread):
     data_received = pyqtSignal(bytes)
@@ -17,6 +17,7 @@ class SerialPortThread(QThread):
         self.parity = 'N'
         self.stopbits = 1
         self.timeout = 0.1
+        self.read_buffer_size = 4096
     
     @staticmethod
     def get_available_ports():
@@ -71,24 +72,61 @@ class SerialPortThread(QThread):
     def run(self):
         while self.running and self.serial_port and self.serial_port.is_open:
             try:
-                if self.serial_port.in_waiting:
-                    data = self.serial_port.read(self.serial_port.in_waiting)
-                    if data:
-                        self.data_received.emit(data)
-                time.sleep(0.01)
-            except Exception as e:
-                self.error_occurred.emit(str(e))
+                data = self.serial_port.read(self.read_buffer_size)
+                if data:
+                    self.data_received.emit(data)
+            except serial.SerialException as e:
+                self.error_occurred.emit(f"串口读取错误: {str(e)}")
                 break
-    
-    def write_data(self, data):
-        if self.serial_port and self.serial_port.is_open:
-            try:
-                self.serial_port.write(data)
-                return True
             except Exception as e:
-                self.error_occurred.emit(str(e))
-                return False
-        return False
+                self.error_occurred.emit(f"未知错误: {str(e)}")
+                break
+
+
+class ByteBuffer:
+    def __init__(self, encoding='gbk', max_size=65536):
+        self.encoding = encoding
+        self.max_size = max_size
+        self.buffer = deque()
+        self.total_bytes = 0
+    
+    def append(self, data: bytes):
+        if self.total_bytes + len(data) > self.max_size:
+            overflow = self.total_bytes + len(data) - self.max_size
+            while overflow > 0 and self.buffer:
+                old_data = self.buffer.popleft()
+                if len(old_data) <= overflow:
+                    overflow -= len(old_data)
+                    self.total_bytes -= len(old_data)
+                else:
+                    self.buffer.appendleft(old_data[overflow:])
+                    self.total_bytes -= overflow
+                    overflow = 0
+        
+        self.buffer.append(data)
+        self.total_bytes += len(data)
+    
+    def get_all_bytes(self) -> bytes:
+        return b''.join(self.buffer)
+    
+    def decode_text(self) -> str:
+        all_bytes = self.get_all_bytes()
+        try:
+            text = all_bytes.decode(self.encoding, errors='replace')
+            return text
+        except Exception:
+            return all_bytes.decode('utf-8', errors='replace')
+    
+    def to_hex_string(self, separator=' ') -> str:
+        all_bytes = self.get_all_bytes()
+        return separator.join(f'{b:02X}' for b in all_bytes)
+    
+    def clear(self):
+        self.buffer.clear()
+        self.total_bytes = 0
+    
+    def __len__(self):
+        return self.total_bytes
 
 
 class TimerSender:

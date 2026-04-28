@@ -3,13 +3,14 @@ from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                              QSpinBox, QGroupBox, QSplitter, QMessageBox)
 from PyQt5.QtCore import Qt, QDateTime, QTimer
 from PyQt5.QtGui import QFont, QTextCursor
-from core.serial_port import SerialPortThread, TimerSender
+from core.serial_port import SerialPortThread, TimerSender, ByteBuffer
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.serial_thread = SerialPortThread()
         self.timer_sender = TimerSender(self.serial_thread)
+        self.receive_buffer = ByteBuffer(encoding='gbk', max_size=65536)
         
         self.init_ui()
         self.setup_connections()
@@ -141,6 +142,7 @@ class MainWindow(QMainWindow):
         self.btn_clear_send.clicked.connect(self.clear_send)
         self.chk_auto_send.stateChanged.connect(self.toggle_auto_send)
         self.spin_interval.valueChanged.connect(self.on_interval_changed)
+        self.chk_receive_hex.stateChanged.connect(self.on_display_format_changed)
     
     def refresh_ports(self):
         if self.serial_thread.is_open():
@@ -245,11 +247,32 @@ class MainWindow(QMainWindow):
         if self.timer_sender.enabled:
             self.timer_sender.set_interval(value)
     
+    def on_display_format_changed(self, state):
+        if len(self.receive_buffer) > 0:
+            self.refresh_display()
+    
+    def refresh_display(self):
+        self.txt_receive.clear()
+        if len(self.receive_buffer) == 0:
+            return
+        
+        if self.chk_receive_hex.isChecked():
+            display_text = self.receive_buffer.to_hex_string(' ')
+        else:
+            display_text = self.receive_buffer.decode_text()
+        
+        cursor = self.txt_receive.textCursor()
+        cursor.movePosition(QTextCursor.End)
+        cursor.insertText(display_text)
+        self.txt_receive.setTextCursor(cursor)
+        self.txt_receive.ensureCursorVisible()
+    
     def on_data_received(self, data):
         try:
+            self.receive_buffer.append(data)
+            
             if self.chk_receive_hex.isChecked():
-                hex_str = ' '.join([f'{b:02X}' for b in data])
-                display_text = hex_str + ' '
+                display_text = ' '.join([f'{b:02X}' for b in data]) + ' '
             else:
                 display_text = data.decode('gbk', errors='replace')
             
@@ -272,6 +295,7 @@ class MainWindow(QMainWindow):
     
     def clear_receive(self):
         self.txt_receive.clear()
+        self.receive_buffer.clear()
     
     def clear_send(self):
         self.txt_send.clear()
